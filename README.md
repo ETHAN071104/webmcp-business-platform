@@ -1,163 +1,128 @@
-# Relay — Agent-ready Business Platform
+# Relay — Agent-Ready Service Business Platform
 
-Relay is an open-source, multi-tenant Service Business platform that turns one merchant
-configuration into a customer website and a structured WebMCP surface. Its core idea is:
+> Configure once. Serve humans and AI agents from one shared source of truth.
 
-> Configure once. Serve humans and agents.
+[Live demo](https://webmcp-business-platform.vercel.app) · [Overview](#overview) · [How it works](#how-it-works) · [Routes](#routes) · [Getting started](#getting-started) · [WebMCP tools](#webmcp-tools)
 
-> One business. One state. Two interfaces.
+## Overview
 
-The implemented MVP is the reusable **Service Business** engine. Aria Hair Studio is the
-polished Hair Salon reference implementation, not a salon-specific product architecture.
-The same capability registry governs the human website, shared backend permissions, and
-the tools available to AI agents.
+**Relay** is an open-source, multi-tenant platform for service businesses (such as salons and wellness studios). Instead of maintaining a separate booking website and a separate AI-agent integration, a business configures its services, staff, hours, and capabilities once.
 
-[Live demo](https://webmcp-business-platform.vercel.app)
+Relay uses that single configuration to power:
+1. A **customer-facing website** (browsing, booking, lookup, rescheduling, cancellation).
+2. A **structured WebMCP surface** so AI browser agents can call the exact same verified booking actions.
 
-## Local setup
+The MVP includes two reference businesses rendered by the same reusable engine: **Aria Hair Studio** (`elegant` theme) and **Luna Wellness** (`clean` theme).
 
-1. Install dependencies:
+## How it works
 
-   ```bash
-   npm install
-   ```
+```mermaid
+flowchart LR
+    Config["Merchant config & capability registry\n(Supabase Postgres)"] --> Website["Customer website\n(Next.js App Router)"]
+    Config --> WebMCP["WebMCP client provider\n(document.modelContext)"]
+    Website --> API["Same-origin server routes"]
+    Agent["Browser AI agent"] --> WebMCP
+    WebMCP -->|"JSON tool calls"| API
+    API --> Booking["Shared booking & validation layer\n(src/features/bookings)"]
+    Booking -->|"GiST exclusion guard"| DB[("Supabase Postgres\n(RLS + service role)")]
+```
 
-2. Start local Supabase and apply the migrations plus seed, or use an existing cloud
-   Supabase project with the same schema:
+### Key design choices
+
+- **Single capability registry** (`src/features/capabilities/capabilities.ts`): Controls which website sections render, which backend operations are allowed, and which WebMCP tools register. Disabling a capability removes its tool completely instead of exposing a broken one.
+- **Derived availability (no silent config overwrites)**: For example, if `booking = true` while `services = false`, new bookings and rescheduling are automatically hidden/rejected, while existing customers can still look up or cancel appointments.
+- **Concurrency-safe bookings**: Migration `20260827000400_booking_integrity.sql` enforces a partial GiST exclusion constraint on confirmed staff booking ranges so overlapping bookings can never both commit (cancelled bookings free the slot).
+- **Graceful browser fallback**: If a visitor's browser does not support `document.modelContext` (WebMCP), the website works normally with no warning or UI change.
+- **Deterministic recommendations**: `recommend_service` ranks services using ownership, budget, staff eligibility, availability, tag/text match, and stable tie-breakers without calling an LLM.
+
+## Routes
+
+| Route | Description |
+| --- | --- |
+| `/` | Platform overview |
+| `/templates` | Available theme/template overview |
+| `/business/aria-hair` | Reference business (`elegant` theme) |
+| `/business/aria-hair/booking` | Public service, staff, date, slot, and confirmation flow |
+| `/business/aria-hair/my-booking` | Reference/contact lookup, rescheduling, and cancellation |
+| `/business/luna-wellness` | Second reference business (`clean` theme, same engine) |
+| `/business/hidden-draft` | Intentionally returns `404` (draft gating example) |
+
+## Getting started
+
+**Prerequisites:** Node.js, npm, and either a local Supabase setup (Docker + Supabase CLI) or a cloud Supabase project. *(You can also run with bundled mock data.)*
+
+```bash
+git clone https://github.com/ETHAN071104/webmcp-business-platform.git
+cd webmcp-business-platform
+npm install
+```
+
+### Option A: Quick start with mock data
+
+```bash
+npm run dev:mock
+```
+
+### Option B: Full setup with Supabase
+
+1. Start local Supabase and apply migrations + seed (or apply the same migrations to a cloud Supabase project):
 
    ```bash
    npx supabase start
    npx supabase db reset
    ```
 
-3. Copy `.env.example` to `.env.local` and configure these variables without committing
-   their values:
+2. Copy `.env.example` to `.env.local` and fill in your values (never commit `.env.local`):
 
-   ```text
-   NEXT_PUBLIC_SUPABASE_URL
-   NEXT_PUBLIC_SUPABASE_ANON_KEY
-   SUPABASE_SERVICE_ROLE_KEY
+   ```dotenv
+   NEXT_PUBLIC_SUPABASE_URL=
+   NEXT_PUBLIC_SUPABASE_ANON_KEY=
+   SUPABASE_SERVICE_ROLE_KEY=
    ```
 
-   The service-role value is used only by server-side booking and Admin data access.
+   `SUPABASE_SERVICE_ROLE_KEY` is only used server-side for booking and admin writes; it is never sent to the browser.
 
-4. Start the app:
+3. Start the dev server:
 
    ```bash
    npm run dev
    ```
 
-   To use the bundled local data service explicitly, run `npm run dev:mock`.
+### Validation
 
-## Routes
-
-- `/` - platform explanation
-- `/templates` - template availability
-- `/business/aria-hair` - polished Elegant-theme reference business
-- `/business/aria-hair/booking` - public service, staff, date, slot, and confirmation flow
-- `/business/aria-hair/my-booking` - reference/contact lookup, rescheduling, and cancellation
-- `/business/luna-wellness` - Clean-theme business rendered by the same engine
-- `/business/hidden-draft` - intentionally returns 404
-
-## Theme resolution
-
-The `elegant`, `clean`, and `bold` presets provide complete token defaults. A business
-may override only four validated hexadecimal colors:
-
-- `brand_primary`
-- `brand_accent`
-- `brand_background`
-- `brand_dark`
-
-Invalid or null values fall back to the selected preset. The database migration also
-enforces valid three- or six-digit hex values.
-
-## Booking architecture
-
-`src/features/bookings` is the shared feature layer for the website and WebMCP
-tools. It owns capability checks, public/draft access rules, staff-service eligibility,
-Malaysia-aware date boundaries, 15-minute slot generation, customer verification, and
-create/update/cancel operations. Route handlers are deliberately thin and never expose
-the Supabase service-role key or raw booking rows to the browser.
-
-Migration `20260827000400_booking_integrity.sql` adds a partial GiST exclusion
-constraint over each confirmed staff booking range. This is the final concurrency guard:
-overlapping confirmed inserts or updates cannot both commit, while cancelled bookings do
-not block the slot.
-
-## Capability contract
-
-`src/features/capabilities/capabilities.ts` is the canonical registry for optional
-website sections, backend operations, operation dependencies, and future agent-tool
-groups. Website composition uses `canRenderCapabilitySection`, feature operations use
-`requireOperation`, and future tool/Agent Preview code can use
-`getEnabledAgentToolNames` or `getAgentCapabilityPreview`. The WebMCP definition selector
-uses that projection directly, so a disabled capability removes tools from registration
-instead of exposing callable-but-disabled tools.
-
-Configured state is not rewritten when dependencies are inconsistent. Effective
-availability is derived instead. For example, `booking = true` with `services = false`
-hides the booking CTA and disables availability, creation, and rescheduling. Cancellation
-requires only `booking`, allowing an existing appointment to be cancelled without
-re-enabling discovery capabilities.
-
-The public `/booking` page requires effective `create_booking` availability. The public
-`/my-booking` page becomes unavailable when `booking` itself is disabled. If booking is
-enabled but a supporting discovery capability is disabled, lookup and cancellation stay
-available while rescheduling is hidden and rejected by the feature layer.
-
-## WebMCP architecture
-
-Published business pages mount a small client-only provider. It feature-detects
-`document.modelContext`, selects definitions from `getEnabledAgentToolNames`, and calls
-`document.modelContext.registerTool()` with one shared `AbortController`. Aborting the
-signal unregisters every tool when the page unmounts or its capability projection changes.
-Browsers without WebMCP receive no warning or UI change.
-
-Tool callbacks send structured JSON to the same-origin route:
-
-```text
-/api/business/[slug]/agent/tools/[tool]
+```bash
+npm test
+npm run lint
+npm run build
 ```
 
-The route validates untrusted arguments again and delegates to existing business and
-booking operations. It never sends Supabase credentials or raw rows to the browser.
-WebMCP creation fixes `created_via` to `webmcp`; callers cannot override it.
+## WebMCP tools
 
-The locked page-scoped tool set is:
+Published business pages register enabled tools via `document.modelContext.registerTool()` using one shared `AbortController` (so tools unregister cleanly on unmount or capability changes). Tool calls post validated JSON to `/api/business/[slug]/agent/tools/[tool]` and force `created_via = 'webmcp'`.
 
-- `get_business_info`
-- `list_services`
-- `get_service_details`
-- `recommend_service`
-- `list_staff`
-- `get_available_slots`
-- `create_booking`
-- `update_booking`
-- `cancel_booking`
+| Category | Tools |
+| --- | --- |
+| **Discovery** | `get_business_info`, `list_services`, `get_service_details`, `recommend_service`, `list_staff`, `get_available_slots` |
+| **Booking** | `create_booking`, `update_booking`, `cancel_booking` |
 
-`recommend_service` is deterministic. It applies business ownership, active-service,
-budget, eligible-staff, preferred-staff, and optional availability constraints before
-ranking exact tag matches, name/category/description matches, price fit, availability,
-and stable price/sort/name tie-breakers. It does not call an LLM.
-
-## WebMCP local browser setup
-
-Current Chrome documentation exposes local WebMCP testing behind a flag:
+### Testing WebMCP locally in Chrome
 
 1. Open `chrome://flags/#enable-webmcp-testing`.
 2. Enable the flag and relaunch Chrome.
-3. Open `/business/aria-hair` and inspect the registered tools with a WebMCP-capable
-   browser agent or Chrome's Model Context Tool Inspector.
+3. Open `/business/aria-hair` and inspect the registered tools with a WebMCP-capable browser agent or Chrome's Model Context Tool Inspector.
 
-Production verification should use an HTTPS deployment or the Chrome origin trial.
+*(Production WebMCP verification requires HTTPS or the Chrome origin trial.)*
 
-## Capability verification
+<details>
+<summary><strong>Theme tokens & capability gating verification</strong></summary>
 
-The public page receives one normalized runtime from
-`getPublishedBusinessRuntimeBySlug`. Sections never query Supabase themselves.
+### Theme presets
 
-To verify database-driven gating, run this in the Supabase SQL editor:
+Businesses pick `elegant`, `clean`, or `bold` and may override up to four validated 3- or 6-digit hex colors: `brand_primary`, `brand_accent`, `brand_background`, and `brand_dark`. Invalid or null values fall back to the preset.
+
+### Test database-driven capability gating
+
+Run this in the Supabase SQL editor to hide Services and Staff on `/business/aria-hair`:
 
 ```sql
 update public.business_capabilities
@@ -168,36 +133,42 @@ where business_id = (
 );
 ```
 
-Refresh `/business/aria-hair`: Services and Staff disappear. Set both values back to
-`true` and refresh to restore them. The same central capability map is used by the
-website section selector and the future-facing `requireCapability` backend guard.
+Refresh `/business/aria-hair`, then set both back to `true` to restore them.
 
-## Validation
+</details>
 
-```bash
-npm test
-npm run lint
-npm run build
+## Tech stack
+
+- **Frontend** — Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Radix UI Themes
+- **Backend & DB** — Next.js route handlers, Supabase Postgres (RLS, GiST exclusion constraints)
+- **Agent integration** — WebMCP (`document.modelContext`)
+- **Testing & tooling** — Vitest, ESLint 9
+- **Deployment** — Vercel (Next.js) + Supabase (mock mode is never used in production)
+
+## Project structure
+
+```text
+webmcp-business-platform/
+├── src/
+│   ├── app/            Next.js App Router pages and API routes
+│   ├── components/     Shared UI components
+│   ├── features/       Domain modules (bookings, capabilities, etc.)
+│   ├── lib/            Supabase clients and utilities
+│   ├── themes/         Theme presets (elegant, clean, bold)
+│   └── types/          Shared TypeScript types
+├── supabase/
+│   └── migrations/     Database schema, RLS, and booking integrity constraints
+├── public/demo/        Reference business assets
+├── scripts/            Dev server helper (supports --mock)
+└── tests/              Vitest unit and visual tests
 ```
-
-## Deployment architecture
-
-Production uses one GitHub repository, one Vercel project, and one Supabase project.
-Vercel builds the Next.js application with `npm run build`. Public business reads use the
-anon client under RLS, while booking and Admin mutations cross a same-origin server route
-before reaching service-role repositories. Mock mode is never used in production.
-
-The Admin Console includes business, capability, service, staff, availability, content,
-appearance, Human View, Agent View, and publish-readiness surfaces. Authentication,
-payments, messaging, analytics, custom domains, final publishing, and additional business
-engines remain intentionally deferred.
 
 ## Current limitations
 
-- WebMCP support depends on an experimental browser capability and is not universally available.
-- Aria Hair Studio and Luna Wellness are reference businesses rather than production tenants.
-- Payments, messaging, analytics, custom domains, and additional business engines are outside the current MVP.
-- Production use still requires deployment-specific authentication, operational monitoring, and abuse controls.
+- WebMCP is an experimental browser capability and is not yet universally supported.
+- **Aria Hair Studio** and **Luna Wellness** are reference businesses, not live production tenants.
+- The Admin Console covers business setup, capabilities, services, staff, availability, content, appearance, Human/Agent View, and publish readiness; authentication, payments, messaging, analytics, custom domains, and extra business engines are intentionally deferred.
+- Production use requires deployment-specific authentication, monitoring, and abuse controls.
 
 ## License
 
